@@ -1,6 +1,7 @@
 # Changelog
 ## [v1.2] - Unreleased
 ### Added
+- `codeconnection_arn` and `use_aft_codeconnection` inputs to reuse an existing CodeConnections connection (for example the AFT connection shared with the organization through AWS RAM) instead of creating a connection and host. The CodePipeline and CodeBuild roles are granted access to that connection ARN, which may belong to another account.
 - `gitlab` (gitlab.com) support via a CodeConnections connection.
 - New required provider alias `aws.aft-management`.
 ### Changed

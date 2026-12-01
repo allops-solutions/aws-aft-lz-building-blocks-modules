@@ -17,7 +17,17 @@ locals {
   github_enterprise_url       = contains(["", "null"], trimspace(local._github_enterprise_url_raw)) ? null : trimsuffix(trimspace(local._github_enterprise_url_raw), "/")
   gitlab_selfmanaged_url      = contains(["", "null"], trimspace(local._gitlab_selfmanaged_url_raw)) ? null : trimsuffix(trimspace(local._gitlab_selfmanaged_url_raw), "/")
 
-  codeconnection_arn = (
+  # Existing connection: explicit ARN, or the AFT connection shared via RAM.
+  # use_external_codeconnection drives counts, so it depends only on inputs known at plan.
+  external_codeconnection_arn = local.vcs.is_codecommit ? null : (
+    var.codeconnection_arn != null ? var.codeconnection_arn :
+    var.use_aft_codeconnection ? trimspace(data.aws_ssm_parameter.aft_codeconnection_arn[0].insecure_value) :
+    null
+  )
+  use_external_codeconnection = !local.vcs.is_codecommit && (var.codeconnection_arn != null || var.use_aft_codeconnection)
+  create_codeconnection       = !local.vcs.is_codecommit && !local.use_external_codeconnection
+
+  codeconnection_arn = local.external_codeconnection_arn != null ? local.external_codeconnection_arn : (
     local.vcs.is_github ? aws_codeconnections_connection.github[0].arn :
     local.vcs.is_github_enterprise ? aws_codeconnections_connection.githubenterprise[0].arn :
     local.vcs.is_gitlab ? aws_codeconnections_connection.gitlab_com[0].arn :

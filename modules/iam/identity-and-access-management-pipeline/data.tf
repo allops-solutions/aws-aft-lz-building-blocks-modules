@@ -64,3 +64,9 @@ data "aws_ssm_parameter" "aft_gitlab_selfmanaged_url" {
   provider = aws.aft-management
   name     = "/aft/config/vcs/gitlab-selfmanaged-url"
 }
+# ARN of the AFT connection, shared with the organization through AWS RAM.
+data "aws_ssm_parameter" "aft_codeconnection_arn" {
+  count    = !local.vcs.is_codecommit && var.codeconnection_arn == null && var.use_aft_codeconnection ? 1 : 0
+  provider = aws.aft-management
+  name     = "/aft/config/vcs/codeconnections-connection-arn"
+}

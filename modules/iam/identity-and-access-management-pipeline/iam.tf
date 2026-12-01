@@ -64,6 +64,37 @@ resource "aws_iam_role_policy" "codepipeline_policy" {
   })
 }
 
+# Access to an existing (possibly cross-account) connection, e.g. the AFT
+# connection shared through AWS RAM.
+data "aws_iam_policy_document" "external_codeconnection" {
+  count = local.use_external_codeconnection ? 1 : 0
+
+  statement {
+    actions = [
+      "codeconnections:UseConnection",
+      "codeconnections:GetConnection",
+      "codeconnections:GetConnectionToken",
+    ]
+    resources = [local.external_codeconnection_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "codebuild_external_codeconnection" {
+  count = local.use_external_codeconnection ? 1 : 0
+
+  name   = "${var.solution_name}-codeconnection-policy"
+  role   = aws_iam_role.codebuild.id
+  policy = data.aws_iam_policy_document.external_codeconnection[0].json
+}
+
+resource "aws_iam_role_policy" "codepipeline_external_codeconnection" {
+  count = local.use_external_codeconnection ? 1 : 0
+
+  name   = "${var.solution_name}-codeconnection-policy"
+  role   = aws_iam_role.codepipeline.id
+  policy = data.aws_iam_policy_document.external_codeconnection[0].json
+}
+
 resource "aws_iam_role" "lambda" {
   count    = var.account_lifecycle_events_source == "AFT" ? 1 : 0
   provider = aws.event-source-account

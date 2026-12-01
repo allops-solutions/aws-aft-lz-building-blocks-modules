@@ -3,27 +3,27 @@
 
 # Codeconnection for github
 resource "aws_codeconnections_connection" "github" {
-  count         = local.vcs.is_github ? 1 : 0
+  count         = local.create_codeconnection && local.vcs.is_github ? 1 : 0
   name          = "${var.solution_name}-conn"
   provider_type = "GitHub"
 }
 
 # Codeconnection for gitlab.com
 resource "aws_codeconnections_connection" "gitlab_com" {
-  count         = local.vcs.is_gitlab ? 1 : 0
+  count         = local.create_codeconnection && local.vcs.is_gitlab ? 1 : 0
   name          = "${var.solution_name}-gitlab"
   provider_type = "GitLab"
 }
 # Codeconnection for github enterprise
 resource "aws_codeconnections_connection" "githubenterprise" {
-  count    = local.vcs.is_github_enterprise ? 1 : 0
+  count    = local.create_codeconnection && local.vcs.is_github_enterprise ? 1 : 0
   name     = "${var.solution_name}-gh-ent"
   host_arn = aws_codeconnections_host.githubenterprise[0].arn
 }
 
 # Codeconnection host for github enterprise
 resource "aws_codeconnections_host" "githubenterprise" {
-  count             = local.vcs.is_github_enterprise ? 1 : 0
+  count             = local.create_codeconnection && local.vcs.is_github_enterprise ? 1 : 0
   name              = "${var.solution_name}-gh-ent-host"
   provider_endpoint = local.github_enterprise_url
   provider_type     = "GitHubEnterpriseServer"
@@ -316,11 +316,11 @@ resource "aws_cloudwatch_event_target" "this" {
   arn      = aws_codepipeline.this.arn
 }
 
-# GitLab self-managed: host + connection.
-# The host and connection are created in the account where this pipeline runs.
-# The connection starts PENDING and must be authorized once in the AWS console.
+# GitLab self-managed: host + connection, created in the pipeline account when
+# local.create_codeconnection is true. The connection starts PENDING and must
+# be authorized once in the AWS console.
 resource "aws_codeconnections_host" "gitlab" {
-  count             = local.vcs.is_gitlab_selfmanaged ? 1 : 0
+  count             = local.create_codeconnection && local.vcs.is_gitlab_selfmanaged ? 1 : 0
   name              = "${var.solution_name}-gitlab-host"
   provider_endpoint = local.gitlab_selfmanaged_url
   provider_type     = "GitLabSelfManaged"
@@ -342,7 +342,7 @@ resource "aws_codeconnections_host" "gitlab" {
 }
 
 resource "aws_codeconnections_connection" "gitlab" {
-  count    = local.vcs.is_gitlab_selfmanaged ? 1 : 0
+  count    = local.create_codeconnection && local.vcs.is_gitlab_selfmanaged ? 1 : 0
   name     = "${var.solution_name}-gitlab-conn"
   host_arn = aws_codeconnections_host.gitlab[0].arn
 }

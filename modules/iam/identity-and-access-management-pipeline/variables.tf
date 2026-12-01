@@ -48,6 +48,29 @@ variable "gitlab_selfmanaged_url" {
   type        = string
   default     = null
 }
+variable "codeconnection_arn" {
+  description = <<-EOT
+    ARN of an existing CodeConnections connection to use, for example one shared
+    through AWS RAM. Takes precedence over use_aft_codeconnection. Applies to
+    external VCS providers only.
+  EOT
+  type        = string
+  default     = null
+  validation {
+    condition     = var.codeconnection_arn == null || can(regex("^arn:aws[a-z-]*:codeconnections:[a-z0-9-]+:[0-9]{12}:connection/.+$", coalesce(var.codeconnection_arn, "x")))
+    error_message = "codeconnection_arn must be an arn:aws:codeconnections:<region>:<account>:connection/<id> ARN."
+  }
+}
+variable "use_aft_codeconnection" {
+  description = <<-EOT
+    Use the AFT CodeConnections connection shared with the organization through AWS RAM.
+    The ARN is read from /aft/config/vcs/codeconnections-connection-arn through the
+    aws.aft-management provider. When false and codeconnection_arn is null, the module
+    creates its own connection (and host, for self-managed providers).
+  EOT
+  type        = bool
+  default     = false
+}
 variable "enable_vpc_config" {
   description = "Enable VPC configuration for CodeBuild project and CodeConnections Host."
   type        = bool
