@@ -4,14 +4,14 @@
 # A versatile module that handles both sides of cross-account CI/CD:
 #
 #   deployment_type = "hub" (CICD account):
-#     - GitHub OIDC provider + repo-scoped IAM roles (when github_oidc_roles is
-#       non-empty)
+#     - OIDC providers (GitHub, GitLab, self-hosted GitLab) + scoped IAM roles
+#       (when oidc_providers / oidc_roles are non-empty)
 #     - Each pipeline module (e.g. layered-terraform-pipeline) is responsible
 #       for creating its own CodeBuild and CodePipeline service roles.
 #
 #   deployment_type = "spoke" (workload accounts):
-#     - Default deployment role (AdministratorAccess) trusting CICD account
-#     - Optional custom roles with restricted policies
+#     - Roles from custom_deployment_roles (any policies, including an admin
+#       deployer role if the caller defines one) trusting the CICD account
 #
 # Both modes publish role ARNs to SSM in the AFT management account.
 # ==============================================================================
@@ -23,37 +23,31 @@ locals {
   is_hub   = var.deployment_type == "hub"
   is_spoke = var.deployment_type == "spoke"
 
-  enable_github_oidc = local.is_hub && length(var.github_oidc_roles) > 0
-
-  # Architectural constants — not configurable
-  deployer_role_name       = "cicd-deployer"
-  deployer_role_policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+  oidc_providers = local.is_hub ? var.oidc_providers : {}
+  oidc_roles     = local.is_hub ? var.oidc_roles : {}
 }
 
 # ==============================================================================
-# HUB MODE — GitHub Actions OIDC Provider
+# HUB MODE - OIDC Providers and Roles (GitHub, GitLab, self-hosted GitLab)
+#
+# One provider per issuer, many roles per provider. Each role is narrowed by
+# the aud and sub conditions and can only sts:AssumeRole the spoke role names
+# listed in assumable_role_names.
 # ==============================================================================
+resource "aws_iam_openid_connect_provider" "this" {
+  for_each = local.oidc_providers
 
-resource "aws_iam_openid_connect_provider" "github" {
-  count = local.enable_github_oidc ? 1 : 0
+  url            = each.value.url
+  client_id_list = [each.value.audience]
 
-  url            = "https://token.actions.githubusercontent.com"
-  client_id_list = ["sts.amazonaws.com"]
-
-  # GitHub rotates its TLS certificate periodically. AWS IAM now auto-retrieves
-  # the thumbprint when this list is empty, which is the recommended approach
-  # going forward — no manual rotation needed when GitHub rotates again.
+  # Empty: AWS validates the issuer TLS chain against its trusted root CAs.
   thumbprint_list = []
 
   tags = var.tags
 }
 
-# ==============================================================================
-# HUB MODE — GitHub OIDC Roles
-# ==============================================================================
-
-data "aws_iam_policy_document" "github_oidc_trust" {
-  for_each = local.enable_github_oidc ? var.github_oidc_roles : {}
+data "aws_iam_policy_document" "oidc_trust" {
+  for_each = local.oidc_roles
 
   statement {
     effect  = "Allow"
@@ -61,53 +55,63 @@ data "aws_iam_policy_document" "github_oidc_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github[0].arn]
+      identifiers = [aws_iam_openid_connect_provider.this[each.value.provider].arn]
     }
 
+    # IAM condition keys use the issuer host without the https:// prefix
     condition {
       test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
+      variable = "${trimprefix(local.oidc_providers[each.value.provider].url, "https://")}:aud"
+      values   = [local.oidc_providers[each.value.provider].audience]
     }
 
     condition {
       test     = "StringLike"
-      variable = "token.actions.githubusercontent.com:sub"
+      variable = "${trimprefix(local.oidc_providers[each.value.provider].url, "https://")}:sub"
       values   = [each.value.subject_filter]
     }
   }
 }
 
-resource "aws_iam_role" "github_oidc" {
-  for_each = local.enable_github_oidc ? var.github_oidc_roles : {}
+resource "aws_iam_role" "oidc" {
+  for_each = local.oidc_roles
 
   name               = each.key
-  assume_role_policy = data.aws_iam_policy_document.github_oidc_trust[each.key].json
+  assume_role_policy = data.aws_iam_policy_document.oidc_trust[each.key].json
   tags               = var.tags
-}
 
-data "aws_iam_policy_document" "github_oidc_assume_workloads" {
-  for_each = local.enable_github_oidc ? var.github_oidc_roles : {}
-
-  statement {
-    effect    = "Allow"
-    actions   = ["sts:AssumeRole"]
-    resources = ["arn:aws:iam::*:role/${local.deployer_role_name}"]
+  lifecycle {
+    precondition {
+      condition     = contains(keys(local.oidc_providers), each.value.provider)
+      error_message = "oidc_roles[\"${each.key}\"].provider \"${each.value.provider}\" is not defined in oidc_providers."
+    }
   }
 }
 
-resource "aws_iam_role_policy" "github_oidc_assume_workloads" {
-  for_each = local.enable_github_oidc ? var.github_oidc_roles : {}
+data "aws_iam_policy_document" "oidc_assume_workloads" {
+  for_each = local.oidc_roles
 
-  name   = "assume-workload-deployment-roles"
-  role   = aws_iam_role.github_oidc[each.key].name
-  policy = data.aws_iam_policy_document.github_oidc_assume_workloads[each.key].json
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    resources = [
+      for name in each.value.assumable_role_names : "arn:aws:iam::*:role/${name}"
+    ]
+  }
 }
 
-resource "aws_iam_role_policy_attachment" "github_oidc_extra" {
+resource "aws_iam_role_policy" "oidc_assume_workloads" {
+  for_each = local.oidc_roles
+
+  name   = "assume-workload-deployment-roles"
+  role   = aws_iam_role.oidc[each.key].name
+  policy = data.aws_iam_policy_document.oidc_assume_workloads[each.key].json
+}
+
+resource "aws_iam_role_policy_attachment" "oidc_extra" {
   for_each = {
     for pair in flatten([
-      for role_name, role_config in (local.enable_github_oidc ? var.github_oidc_roles : {}) : [
+      for role_name, role_config in local.oidc_roles : [
         for idx, policy_arn in role_config.policy_arns : {
           key        = "${role_name}-${idx}"
           role_name  = role_name
@@ -117,12 +121,12 @@ resource "aws_iam_role_policy_attachment" "github_oidc_extra" {
     ]) : pair.key => pair
   }
 
-  role       = aws_iam_role.github_oidc[each.value.role_name].name
+  role       = aws_iam_role.oidc[each.value.role_name].name
   policy_arn = each.value.policy_arn
 }
 
 # ==============================================================================
-# SPOKE MODE — Default Deployment Role
+# SPOKE MODE — Trust Policy
 # ==============================================================================
 
 data "aws_iam_policy_document" "trust_cicd_account" {
@@ -137,21 +141,6 @@ data "aws_iam_policy_document" "trust_cicd_account" {
       identifiers = ["arn:aws:iam::${var.cicd_account_id}:root"]
     }
   }
-}
-
-resource "aws_iam_role" "deployer" {
-  count = local.is_spoke ? 1 : 0
-
-  name               = local.deployer_role_name
-  assume_role_policy = data.aws_iam_policy_document.trust_cicd_account[0].json
-  tags               = var.tags
-}
-
-resource "aws_iam_role_policy_attachment" "deployer" {
-  count = local.is_spoke ? 1 : 0
-
-  role       = aws_iam_role.deployer[0].name
-  policy_arn = local.deployer_role_policy_arn
 }
 
 # ==============================================================================
@@ -184,13 +173,29 @@ resource "aws_iam_role_policy_attachment" "custom" {
   policy_arn = each.value.policy_arn
 }
 
-resource "aws_iam_role_policy" "custom_inline" {
+data "aws_iam_policy_document" "custom_inline" {
   for_each = {
     for name, config in (local.is_spoke ? var.custom_deployment_roles : {}) :
-    name => config if config.inline_policy_json != null
+    name => config if config.inline_policy_json != null || length(config.inline_policy_statements) > 0
   }
+
+  source_policy_documents = each.value.inline_policy_json != null ? [each.value.inline_policy_json] : []
+
+  dynamic "statement" {
+    for_each = each.value.inline_policy_statements
+    content {
+      sid       = statement.value.sid
+      effect    = statement.value.effect
+      actions   = statement.value.actions
+      resources = statement.value.resources
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "custom_inline" {
+  for_each = data.aws_iam_policy_document.custom_inline
 
   name   = "${each.key}-inline"
   role   = aws_iam_role.custom[each.key].name
-  policy = each.value.inline_policy_json
+  policy = each.value.json
 }
